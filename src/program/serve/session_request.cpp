@@ -51,16 +51,22 @@ void SessionRequest::lookup_window(int& T, bool& from_sfx, int& sfx_match) {
     if (!rt_.sfx || first_window || (ppl != nullptr && req_ppl_force == 0)) return;
     const int64_t room = most_rows();
     const int neural = (int) std::min<int64_t>(max_window(), room);
-    const int most = basalt::spec::SuffixDrafter::lookup_rows(neural, max_lookup_window(),
-        std::min<int64_t>(room, max_new - produced_n), req_sp.greedy, ppl != nullptr || (gguard && gguard->on()));
+    const int64_t available = std::min<int64_t>(room, max_new - produced_n);
+    const bool constrained = ppl != nullptr || (gguard && gguard->on());
+    const int most = basalt::spec::SuffixDrafter::lookup_rows(neural, max_lookup_window(), available, req_sp.greedy, constrained);
     if (most < 2) return;
-    if (most > neural) {
-        const int series = runtime_.series_window(*rt_.sfx, (size_t) produced_n, most, sbuf_.data(), drafts_.data(), n_draft_);
-        if (series > 0) {
-            T = series + 1;
-            from_sfx = true;
-            return;
+    const int extra = req_sp.greedy && !constrained && runtime_.o.batch <= 1
+        ? rt_.session().solo_series_rows({windows, windows, draft_offered, draft_accepted}) : 0;
+    const int series = runtime_.propose_series(*rt_.sfx, (size_t) produced_n, neural, most, extra, available,
+                                               sbuf_, drafts_.data(), n_draft_);
+    if (series > 0) {
+        T = series + 1;
+        if ((size_t) T > window.size()) {
+            window.resize(T);
+            outv.resize(T);
         }
+        from_sfx = true;
+        return;
     }
     const int k = rt_.sfx->propose(most - 1, sbuf_.data());
     sfx_match = rt_.sfx->last_match();
