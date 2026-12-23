@@ -61,12 +61,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         const int lookup = basalt::spec::SuffixDrafter::lookup_rows(most, s.max_lookup_window(), available, greedy, constrained);
         const int extra = lone_round && greedy && !constrained
             ? s.solo_series_rows({sl.windows, sl.solo_windows, sl.drafts_offered, sl.drafts_accepted}) : 0;
-        const int rows = extra > lookup && extra <= available ? extra : lookup;
-        if ((size_t) rows > sl.sbuf.size()) sl.sbuf.resize((size_t) rows);
         const bool fields = lone_round && !w.confident && sl.imgs.empty() && sl.lp_top < 0 && !sl.script_guard.on && sl.bias.empty();
-        int series = rows > most ? series_window(*sl.sfx, (size_t) sl.produced, rows, sl.sbuf.data(), sl.dr, sl.n_dr, fields) : 0;
-        // Only the full borrowed shape is worth capturing. A partial match leaves the ordinary lookup policy intact.
-        if (rows > lookup && series + 1 != rows) series = 0;
+        const int series = propose_series(*sl.sfx, (size_t) sl.produced, most, lookup, extra, available, sl.sbuf, sl.dr, sl.n_dr, fields);
         if (series > 0) {
             w.T = series + 1;
             w.from_sfx = true;

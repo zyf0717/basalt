@@ -464,6 +464,15 @@ public:
         // Only pay for a larger target shape when the proposal fills it.
         return k == rows - 1 ? k : std::min(k, basalt::spec::DraftPolicy::kMaxT - 1);
     }
+    // Borrow a wider shape only for a complete series. Partial matches keep the ordinary lookup policy.
+    int propose_series(const basalt::spec::SuffixDrafter& index, size_t generated, int neural, int lookup,
+                       int extra, int64_t available, std::vector<int32_t>& out, const int32_t* drafts, int count, bool fields) const {
+        const int rows = extra > lookup && extra <= available ? extra : lookup;
+        if ((size_t) rows > out.size()) out.resize((size_t) rows);
+        if (rows <= neural) return 0;
+        const int k = series_window(index, generated, rows, out.data(), drafts, count, fields);
+        return rows > lookup && k + 1 != rows ? 0 : k;
+    }
     // The next full series window may be shorter if the KV pages can hold fewer rows.
     bool series_continues(const basalt::model::ModelSession& session, const basalt::spec::SuffixDrafter& index,
                           size_t generated, int rows, int64_t pos, int64_t room, int32_t* out) const {
