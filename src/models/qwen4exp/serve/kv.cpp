@@ -5,6 +5,7 @@
 #include "../load/split_budget.hpp"
 #include "admission.hpp"
 #include "engine.hpp"
+#include "pool_floor_room.hpp"
 #include "regrow_refill.hpp"
 
 #include <optional>
@@ -371,8 +372,9 @@ bool Engine::cache_regrow_side(const KvSide& sd, std::string& e) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     const int64_t cushion = basalt::platform::gpu_memory_pages() ? (64LL << 20) : 0;   // absorb paged-driver jitter without thrashing
+    const int64_t restore = series_borrowed_ ? 0 : std::max<int64_t>(0, series_restore_bytes_ - xc.mapped_bytes());
     const int64_t room = xc.mapped_bytes() >= xc.full_bytes() ? 0 :
-        read_kv_vram_room(sd.idx, ((int64_t) o.vram_reserve_mib << 20) + pool_headroom() + cushion);
+        cache_regrow_room(read_kv_vram_room(sd.idx, ((int64_t) o.vram_reserve_mib << 20) + cushion), pool_headroom(), restore);
     if (room <= 0 && !owed) return true;
     if (!pipe_land(e)) return false;
     const int64_t before = xc.slots();
@@ -435,6 +437,20 @@ bool Engine::cache_regrow_side(const KvSide& sd, std::string& e) {
     // a failure publishes nothing: host_res and the eviction list stay as they were, and the next regrow (the cache is
     // grown by then, `owed` above) refills the same slots
     if (!regrow_refill(*sd.evicted, host_res, live, choose, queue, sync, refilled, e)) return false;
+    if (series_restore_bytes_ && !series_borrowed_ && basalt::core::exp_flag("series_check") != 0) {
+        std::string why;
+        size_t checked = 0;
+        for (const auto& [pick, slot] : refilled) {
+            const int64_t l = pick / g.n_expert, ex = pick % g.n_expert;
+            const uint8_t* blob = srcp->blob(l, ex);
+            if (!blob || !xc.verify_slot(slot, blob, why, (int64_t) lay.blob_size(l, ex))) {
+                basalt::log::error("basalt serve", "series refill mismatch at slot %d: %s", slot, why.c_str());
+                break;
+            }
+            ++checked;
+        }
+        basalt::log::info("basalt serve", "series checked %zu/%zu refilled expert blobs", checked, refilled.size());
+    }
     if (live == before && refilled.empty()) return true;   // nothing mapped, nothing refilled: no table moved
     // the copies are in: the cache's own table names the refilled experts again (the shrink retired their entries)
     for (const auto& [pick, slot] : refilled) xc.restore(pick / g.n_expert, pick % g.n_expert, slot);

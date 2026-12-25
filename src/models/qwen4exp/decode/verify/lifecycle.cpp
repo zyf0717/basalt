@@ -218,6 +218,7 @@ void Verifier::give_back() {
     bm_used_.clear();
     if (arena_b_) { cudaFree(arena_b_); arena_b_ = nullptr; }
     if (arena_) { cudaFree(arena_); arena_ = nullptr; }
+    if (elastic_series_) series_arena_.trim(0);
 }
 
 void Verifier::size_window(int64_t n_vocab, const ModelGeometry& g, int64_t max_cells, int64_t k, int max_t) {
@@ -244,6 +245,20 @@ uint64_t Verifier::carve(uint8_t* base, const ModelGeometry& g, int64_t k, int m
                                                 g.dense() ? (uint64_t) g.n_ff : 0);   // a dense feed-forward's down projection reads its width
     Bump b;
     b.base = base;
+    // These values persist across windows. Keep their addresses fixed across both scratch layouts.
+    if ((head_on_ && head_form_.screened()) || tp_sync_ != nullptr) head_keep_d_ = b.take<int32_t>(1);
+    {
+        const auto& lay = basalt::kernels::cpu::expert_layout();
+        bool need_v8 = false;
+        for (int64_t l = 0; lay.native && l < lay.n_layers; ++l) {
+            if (lay.has_per_expert(l) && basalt::kernels::cpu::stq_pair_supported(lay.gu_type(l, 0))) {
+                need_v8 = true;
+                break;
+            }
+        }
+        if (need_v8)
+            v8_descs_ = b.take<basalt::kernels::Exl3ExpertDesc>((uint64_t) g.n_layers * (uint64_t) g.n_expert);
+    }
     tok_ = b.take<int32_t>(T); step_ = b.take<int32_t>(T * basalt::kernels::kStepCount);
     pos_ = b.take<int32_t>(T * (NH + NKV + IQ)); commit_ = b.take<int32_t>(2 + T + nG);
     ple_ = b.take<float>(T * N); emb_ = b.take<float>(T * N); R_ = b.take<float>(T * HC * N);
@@ -289,10 +304,8 @@ uint64_t Verifier::carve(uint8_t* base, const ModelGeometry& g, int64_t k, int m
     if (head_on_ && head_form_.screened()) {
         vhead_scratch_ = b.take<uint8_t>(head_form_.i8 ? basalt::kernels::i8p_vhead_scratch_bytes()
                                                                    : basalt::kernels::q80p_vhead_scratch_bytes());
-        head_keep_d_ = b.take<int32_t>(1);
     } else if (tp_sync_ != nullptr) {
         vhead_scratch_ = b.take<uint8_t>(basalt::kernels::i8p_vhead_scratch_bytes());
-        head_keep_d_ = b.take<int32_t>(1);
     }
     hist_snap_ = b.take<float>(T * HS);
     ple_win_ = b.take<float>(2 * T * HC * N);
@@ -301,18 +314,6 @@ uint64_t Verifier::carve(uint8_t* base, const ModelGeometry& g, int64_t k, int m
     if (g.adapter_rank > 0) {
         ad_ = b.take<int32_t>(T); ad_y_ = b.take<float>(T * ZV); ad_ab_ = b.take<float>(2 * T * HV);
         for (float*& z : ad_z_) z = b.take<float>(basalt::kernels::adapter::scratch_floats((int) HC, (int64_t) T, g.adapter_rank));
-    }
-    {
-        const auto& lay = basalt::kernels::cpu::expert_layout();
-        bool need_v8 = false;
-        for (int64_t l = 0; lay.native && l < lay.n_layers; ++l) {
-            if (lay.has_per_expert(l) && basalt::kernels::cpu::stq_pair_supported(lay.gu_type(l, 0))) {
-                need_v8 = true;
-                break;
-            }
-        }
-        if (need_v8)
-            v8_descs_ = b.take<basalt::kernels::Exl3ExpertDesc>((uint64_t) g.n_layers * (uint64_t) g.n_expert);
     }
     return b.used;
 }
@@ -324,13 +325,52 @@ int Verifier::plan_rows(const ModelGeometry& g, int64_t k, int max_t) {
 }
 
 uint64_t Verifier::arena_bytes(const ModelGeometry& g, const NativeHead::Form* head, int64_t n_vocab, int64_t k,
-                               int64_t max_cells, int max_t) {
+                               int64_t max_cells, int max_t, int plan_t) {
     max_t = plan_rows(g, k, max_t);
     Verifier v;
     v.head_on_ = head != nullptr;
     if (head != nullptr) v.head_form_ = *head;
-    v.size_window(n_vocab, g, max_cells, k, max_t);
+    v.size_window(n_vocab, g, max_cells, k, std::max(max_t, plan_t));
     return v.carve(nullptr, g, k, max_t);
+}
+
+bool Verifier::back_series(uint64_t reserve, std::string& err) {
+    return series_arena_.ensure(series_bytes_, reserve, err, cs_);
+}
+
+bool Verifier::series_layout(bool wide, std::string& err) {
+    const int width = wide ? series_rows_ : solo_max_t_;
+    if (width == max_t_) return true;
+    if (wide && series_arena_.backed() < series_bytes_) {
+        err = "verify: series arena is not backed";
+        return false;
+    }
+    // The commit stream can still read the previous layout, even on a short acceptance.
+    if (!settle_commit(err)) return false;
+    max_t_ = width;
+    carve(series_arena_.data(), *g_, ss_->k, width);
+    return true;
+}
+
+bool Verifier::release_series(std::string& err) {
+    if (!series_layout(false, err)) return false;
+    // A slot can already be unbound at the request boundary. Drop only graphs using the wide layout.
+    const auto drop = [](cudaGraphExec_t& ex) {
+        if (ex) cudaGraphExecDestroy(ex);
+        ex = nullptr;
+    };
+    const int b = commit_bucket(series_rows_);
+    const auto release = [&](auto& exec, auto& nr, auto& commit) {
+        drop(exec[series_rows_]);
+        drop(nr[series_rows_]);
+        for (auto& form : commit) drop(form[b]);
+    };
+    release(exec_, exec_nr_, commit_exec_);
+    for (auto& [slot, set] : solo_sets_) release(set.exec, set.exec_nr, set.commit);
+    series_arena_.trim(arena_held_);
+    if (series_arena_.usable()) return true;
+    err = "verify: failed to release series pages";
+    return false;
 }
 
 void Verifier::prepare_device() {
@@ -446,13 +486,19 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
 
     // ---- the device arena: the same sequence counted, then carved
-    const uint64_t arena_b = carve(nullptr, g, ss.k, max_t);
+    const int ordinary = elastic_series_ ? solo_max_t_ : max_t;
+    const uint64_t arena_b = carve(nullptr, g, ss.k, ordinary);
     arena_held_ = arena_b;
-    if (cudaMalloc(&arena_, arena_b) != cudaSuccess) {
-        err = "verify: the device arena (" + std::to_string(arena_b >> 20) + " MiB) does not fit";
-        return false;
+    if (elastic_series_) {
+        series_bytes_ = carve(nullptr, g, ss.k, max_t);
+        if (!series_arena_.open(series_bytes_, err, 1) || !series_arena_.ensure(arena_b, 0, err)) return false;
+    } else {
+        if (cudaMalloc(&arena_, arena_b) != cudaSuccess) {
+            err = "verify: the device arena (" + std::to_string(arena_b >> 20) + " MiB) does not fit";
+            return false;
+        }
+        cudaMemset(arena_, 0, arena_b);
     }
-    cudaMemset(arena_, 0, arena_b);
     {   // two stamps a layer around the staged copies of a batch window (read between windows to measure the link under load)
         const size_t nst = (size_t) g.n_layers * 2;
         if (cudaMalloc((void**) &link_st_, nst * 8) != cudaSuccess) { link_st_ = nullptr; (void) cudaGetLastError(); }
@@ -466,7 +512,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         if (cudaMalloc((void**) &prof_, np * 8) != cudaSuccess) { prof_on_ = false; prof_ = nullptr; cudaGetLastError(); }
         else { cudaMemset(prof_, 0, np * 8); prof_h_.assign(np, 0); }
     }
-    carve((uint8_t*) arena_, g, ss.k, max_t);
+    carve(elastic_series_ ? series_arena_.data() : (uint8_t*) arena_, g, ss.k, ordinary);
     if (v8_descs_ != nullptr) {
         const auto& lay = basalt::kernels::cpu::expert_layout();
         std::vector<basalt::kernels::Exl3ExpertDesc> hd((size_t) g.n_layers * (size_t) g.n_expert);
@@ -607,7 +653,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         }
     }
     if (tp_sync_ == nullptr && !dm_init(err)) return false;
-    basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", max_t,
+    // Host staging and the device-planned tail accept the full width. Slot scratch starts narrow.
+    max_t_ = ordinary;
+    basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", ordinary,
                  (double) arena_b / 1048576.0,
                  tp_sync_ != nullptr ? (tp_rank_ == 0 ? " (TP=2 rank 0: zero-doorbell graph)" : " (TP=2 rank 1: zero-doorbell graph)")
                                      : (all_resident_ ? " (100% VRAM resident: zero-doorbell graph)" : ""));

@@ -58,7 +58,7 @@ void SessionRequest::lookup_window(int& T, bool& from_sfx, int& sfx_match) {
     const int extra = req_sp.greedy && !constrained && runtime_.o.batch <= 1
         ? rt_.session().solo_series_rows({windows, windows, draft_offered, draft_accepted}) : 0;
     const bool fields = runtime_.req_imgs.empty() && req_logprobs < 0 && !script_guard.on && !req_bias_present;
-    const int series = runtime_.propose_series(*rt_.sfx, (size_t) produced_n, neural, most, extra, available,
+    const int series = runtime_.propose_series(rt_.session(), *rt_.sfx, (size_t) produced_n, neural, most, extra, available,
                                                sbuf_, drafts_.data(), n_draft_, fields);
     if (series > 0) {
         T = series + 1;

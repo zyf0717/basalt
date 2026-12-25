@@ -62,7 +62,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         const int extra = lone_round && greedy && !constrained
             ? s.solo_series_rows({sl.windows, sl.solo_windows, sl.drafts_offered, sl.drafts_accepted}) : 0;
         const bool fields = lone_round && !w.confident && sl.imgs.empty() && sl.lp_top < 0 && !sl.script_guard.on && sl.bias.empty();
-        const int series = propose_series(*sl.sfx, (size_t) sl.produced, most, lookup, extra, available, sl.sbuf, sl.dr, sl.n_dr, fields);
+        const int series = propose_series(s, *sl.sfx, (size_t) sl.produced, most, lookup, extra, available, sl.sbuf, sl.dr, sl.n_dr, fields);
         if (series > 0) {
             w.T = series + 1;
             w.from_sfx = true;

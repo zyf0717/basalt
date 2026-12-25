@@ -717,7 +717,8 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const auto window_b = [&la](int rows) -> int64_t { return (int64_t) generate::window_bytes(la, rows); };
     const generate::LateBytes bare = generate::late_bytes(la, 0, 0, false);
     const int64_t fixed = (int64_t) c.reserve + (int64_t) (bare.held() + bare.first);
-    la.plan_lookup(o.budget_wide_lookup(k.dflash2), sizing_free - fixed - (int64_t) experts_bytes);
+    la.plan_lookup(o.budget_wide_lookup(k.dflash2), sizing_free - fixed - (int64_t) experts_bytes,
+                   kv_floor_elastic > 0 && !o.reproducible && core::vmm::supported());
     const int auto_rows = generate::auto_window_rows(o.batch, spec, g.n_expert_used, batch_windows, split, sizing_free - fixed,
                                                      (int64_t) experts_bytes, window_b, 0, la.wide_lookup);
     const int explicit_rows =

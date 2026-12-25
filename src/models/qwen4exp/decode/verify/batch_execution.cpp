@@ -44,6 +44,7 @@ uint64_t Verifier::batch_graph_charge() const {
 bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos0,
                            std::string& err) {
     using namespace basalt::kernels;
+    if (elastic_series_ && !series_layout(false, err)) return false;
     if (!commit_flush(err)) return false;
     if (early_) { err = "verify: commit_early committed a window the session never kept"; return false; }
     int R = 0;

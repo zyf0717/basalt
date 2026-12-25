@@ -629,6 +629,11 @@ private:
     /// the INFO facts carry for the server's KV line.
     void state_kv_ceiling();
     bool cache_regrow(std::string& e);
+    int64_t series_restore_bytes_ = 0;   ///< expert bytes mapped before the first wide window
+    bool series_borrowed_ = false;
+    bool series_declined_ = false;
+    void series_note(const char* phase);
+    void return_series();
     bool peer_take(const std::vector<int32_t>& off, std::string& e);
     void peer_due_lent(std::vector<std::pair<int32_t, int32_t>>& lent);
     bool peer_due_apply(std::string& e);

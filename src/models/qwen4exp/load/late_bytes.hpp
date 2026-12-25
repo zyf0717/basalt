@@ -21,8 +21,10 @@ struct LateAsk {
     bool one_card = true;        ///< the card holds the head and captures the solo windows' graphs
     bool slot0_is_solo = false;  ///< slot 0 is the solo session: its graphs beside the home session's
     bool wide_lookup = false;
+    bool elastic_series = false;
     bool series_only = false;   ///< reserve a single extra shape per solo set when experts already spill
-    void plan_lookup(bool enabled, int64_t room_for_windows);
+    void plan_lookup(bool enabled, int64_t room_for_windows, bool elastic = false);
+    int startup_rows(int rows) const;
     bool mtp = false;            ///< the MTP drafter runs (its graphs)
     bool prompt_reads = false;   ///< the prompt path reads in chunks (--prefill-chunk > 0)
     int window_slots = 0;        ///< the slots whose sessions run the batch windows (init_slots); 0: none

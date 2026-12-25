@@ -221,10 +221,12 @@ much faster than the MTP on structured output (nearly every draft kept, over 7 t
 
 With DFlash 2 on one GPU, one slot and the KV cache in VRAM, `--spec 32` allows wider greedy, unconstrained
 lookups. The default is 8. Automatic sizing keeps all experts on the card when they fit. If experts already spill
-to RAM, ordinary windows stay at eight rows. The engine reserves space for one additional width in multiples
-of eight, using at most 1/16 of the available expert cache. It captures that graph on first use, after sustained
-high draft acceptance and a complete series proposal. Repetitive output can benefit, but the wider buffers can
-still slow conversation by leaving fewer experts on the card.
+to RAM, ordinary windows stay at eight rows. The engine budgets one additional width in multiples of eight,
+using at most 1/16 of the available expert cache. Sustained high draft acceptance and a complete series proposal
+trigger graph capture. With elastic KV and GPU virtual memory, the verifier borrows the extra pages on first
+use and releases them when the request ends. If there is too little room, the request keeps ordinary windows.
+The engine refills displaced experts as live KV and the VRAM reserve allow. Reproducible plans and sessions
+without elastic KV or virtual memory reserve the wider buffers at startup.
 
 ## Speed
 

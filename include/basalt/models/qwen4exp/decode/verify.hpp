@@ -24,6 +24,7 @@
 #include <functional>
 #include <cstdio>
 
+#include "basalt/core/elastic_array.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
@@ -128,17 +129,21 @@ public:
     /// Device bytes for one session with max_cells cells, max_t rows and k experts per token. Both startup cache
     /// sizing and --gpu-plan use this estimate from the model geometry, head format and flags.
     static uint64_t arena_bytes(const ModelGeometry& g, const NativeHead::Form* head, int64_t n_vocab, int64_t k,
-                                int64_t max_cells, int max_t);
+                                int64_t max_cells, int max_t, int plan_t = 0);
     /// Device bytes for the additional sessions in init_slots, with max_t rows and k experts per token.
     static uint64_t slots_arena_bytes(const ModelGeometry& g, int64_t k, int slots, int max_t);
     /// Load kernel modules and tables before measuring free memory for the expert cache.
     static void prepare_device();
     /// The planner must respect this verifier's capacity even when kVerifyMaxT is larger.
-    int max_t() const { return max_t_; }
+    int max_t() const { return series_rows_ > max_t_ ? series_rows_ : max_t_; }
     /// The bytes of the device arena init carved.
     uint64_t arena_held() const { return arena_held_; }
     /// Additional complete series width, captured on first use in a lone slot.
-    void enable_series() { allow_series_ = true; }
+    void enable_series(bool elastic = false) { allow_series_ = true; elastic_series_ = elastic; }
+    uint64_t series_growth() const { return series_arena_.growth(series_bytes_); }
+    uint64_t series_backed() const { return series_arena_.backed(); }
+    bool back_series(uint64_t reserve, std::string& err);
+    bool release_series(std::string& err);
     int series_rows() const { return series_rows_; }
     /// Startup widths 1 through solo_max_t size the split vocabulary head. The series graph is separate.
     int solo_max_t() const { return max_t_ < solo_max_t_ ? max_t_ : solo_max_t_; }
@@ -720,7 +725,11 @@ private:
     // the commit by its form (every GDN layer, or the first with the later ones lazy) and its row bucket: the commit's
     // kept rows are claimed one at a time, and a bucket's graph holds only that many rows of k/v/g/b per thread
     static constexpr int kCommitBuckets = 3;
-    static int commit_bucket(int n) { return n <= 8 ? 0 : (n <= basalt::kernels::kSegMaxT ? 1 : 2); }
+    int commit_bucket(int n) const {
+        // A short acceptance in the wide layout must still read the wide graph's row strides.
+        if (elastic_series_ && max_t_ > solo_max_t_) n = max_t_;
+        return n <= 8 ? 0 : (n <= basalt::kernels::kSegMaxT ? 1 : 2);
+    }
     cudaGraphExec_t commit_exec_[2][kCommitBuckets] = {};
     int last_keep_ = 0;   ///< the last commit's kept rows: the bound of an epoch's commit and its lazy layers
     struct SoloGraphs {
@@ -820,6 +829,11 @@ private:
     float* h_ymiss_ = nullptr;   float* m_ymiss_ = nullptr;     // T * k * n_embd
 
     // device
+    // One address range, with two layouts. Ordinary and series graphs each have fixed pointers.
+    bool elastic_series_ = false;
+    ElasticArray series_arena_;
+    uint64_t series_bytes_ = 0;
+    bool series_layout(bool wide, std::string& err);
     void* arena_ = nullptr;
     uint64_t arena_held_ = 0;
     int32_t *tok_ = nullptr, *step_ = nullptr, *pos_ = nullptr, *commit_ = nullptr;

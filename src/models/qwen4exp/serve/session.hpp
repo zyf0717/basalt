@@ -53,6 +53,7 @@ public:
     int max_window() const override;
     int max_lookup_window() const override;
     int solo_series_rows(const SeriesHistory& h) const override;
+    bool prepare_series() override;
     int window_limit(int64_t pos) const override;
     bool skip_draft_for_series(int rows) const override;
     int prompt_fold_window() const override;

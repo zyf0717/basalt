@@ -180,6 +180,7 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
     const OnDevice on_device(device_);
     if (s == nullptr || ss_ == nullptr) { err = "verify: bind_session without a session"; return false; }
     if (s == ss_) return true;
+    if (elastic_series_ && !series_layout(false, err)) return false;
     if (!wait_commit(err)) return false;   // the last commit still works on the old session's state
     SoloGraphs cur;
     std::copy(std::begin(exec_), std::end(exec_), std::begin(cur.exec));

@@ -3,6 +3,7 @@
 #include "split_budget.hpp"
 
 #include "basalt/core/ram_load.hpp"
+#include "basalt/core/vmm.hpp"
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
@@ -18,9 +19,14 @@ namespace {
 constexpr int64_t kGraphBytesPerCount = 22ll << 20;
 }  // namespace
 
-void LateAsk::plan_lookup(bool enabled, int64_t room_for_windows) {
+int LateAsk::startup_rows(int rows) const {
+    return elastic_series ? std::min(rows, kernels::kGlueMaxT) : rows;
+}
+
+void LateAsk::plan_lookup(bool enabled, int64_t room_for_windows, bool elastic) {
     wide_lookup = enabled;
     series_only = enabled && room_for_windows < (int64_t) window_bytes(*this, kernels::kGlueMaxT);
+    elastic_series = series_only && elastic;
 }
 
 uint64_t window_bytes(const LateAsk& a, int rows) {
@@ -42,7 +48,12 @@ LateBytes late_bytes(const LateAsk& a, int rows, uint64_t graph_budget, bool tak
     LateBytes b;
     b.pin_map = basalt::core::pin_mapping_bytes(a.pinned);
     if (!a.serve) return b;
-    b.windows = rows > 0 ? window_bytes(a, rows) : 0;
+    const int start = a.startup_rows(rows);
+    if (start < rows) {
+        const auto bytes = core::Verifier::arena_bytes(*a.g, a.head, a.n_vocab, a.k, a.max_cells, start, rows);
+        const auto gran = std::max<uint64_t>(core::vmm::granularity(), 1);
+        b.windows = (bytes + gran - 1) / gran * gran + core::Verifier::slots_arena_bytes(*a.g, a.k, a.window_slots, start);
+    } else if (rows > 0) b.windows = window_bytes(a, rows);
     b.draft_bind = a.draft_bind;
     b.runtime = serve::kStartRuntimeBytes + a.peer_prompt;
     if (a.prompt_reads) b.first += serve::kPromptLateBytes;

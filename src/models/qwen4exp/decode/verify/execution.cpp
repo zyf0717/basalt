@@ -243,6 +243,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (!commit_flush(err)) return false;
     if (early_) { err = "verify: commit_early committed a window the session never kept"; return false; }
     const OnDevice on_device(device_);
+    if (elastic_series_ && !series_layout(T == series_rows_, err)) return false;
     last_batch_ = false;
     if (T < 1 || (T > solo_max_t(*ss_) && (T != series_rows_ || ss_->adapter >= 0))) { err = "verify: window size out of range"; return false; }
     if (released_.load()) { err = "verify: an earlier window never finished on the GPU; restart the engine"; return false; }
@@ -263,7 +264,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         }
     }
     // Make room before refresh_ar selects the variant. The loan can move experts out of VRAM.
-    if (T == series_rows_ && !exec_[T] && !exec_nr_[T] && graph_room && !graph_room(kBatchGraphBytes, err)) return false;
+    if (!elastic_series_ && T == series_rows_ && !exec_[T] && !exec_nr_[T] && graph_room && !graph_room(kBatchGraphBytes, err)) return false;
     if (!refresh_ar(err) || !capture(T, err) || !capture_commit(T, err)) return false;
     DecodeGaps& gm = decode_gaps();
     gm.mark(11);

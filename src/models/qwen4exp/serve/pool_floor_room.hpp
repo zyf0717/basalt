@@ -19,6 +19,12 @@ inline constexpr uint64_t kGraphHeadroom = 4ull * (28ull << 20);
 /// for the solo session, nor for slots that take their windows in turn). The start's floor room and --gpu-plan's.
 inline constexpr uint64_t pool_graph_headroom(bool slots, bool batch_kernels) { return slots && batch_kernels ? kGraphHeadroom : 0; }
 
+/// Ordinary regrowth leaves room for batch graphs. Once a solo series has dropped its graphs, its
+/// pre-loan placement can use that headroom too. The free bytes already exclude the user's reserve.
+inline constexpr int64_t cache_regrow_room(int64_t free_bytes, int64_t headroom, int64_t restore) {
+    return std::max(free_bytes - headroom, std::min(free_bytes, restore));
+}
+
 /// The cells a batch slot needs for `positions`: the positions, a window of `seg` rows twice over and a margin, at most `max_cells`.
 inline int64_t cells_for_positions(int64_t positions, int64_t max_cells, int seg) {
     return std::min<int64_t>(positions + 2 * seg + 64, max_cells);

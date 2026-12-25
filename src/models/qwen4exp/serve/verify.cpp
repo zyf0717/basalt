@@ -2,7 +2,9 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/adapters.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
-#include "engine.hpp"
+#include "session.hpp"
+#include "basalt/core/diag.hpp"
+#include "basalt/core/pinned.hpp"
 #include "pool_floor_room.hpp"
 #include "../cli/kv_batch.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -10,6 +12,75 @@
 #include "basalt/platform/process.hpp"
 
 namespace basalt::models::qwen4exp::serve {
+
+// Only a complete proposal reaches here. Borrow once per request, before recording a wide graph.
+bool Session::prepare_series() {
+    if (!e_.o.elastic_series) return true;
+    if (e_.series_declined_) return false;
+    if (e_.series_borrowed_) return true;
+    e_.ba_join();
+    std::string err;
+    if (!e_.kv_drain(err)) {
+        basalt::log::warn("basalt serve", "series drain failed: %s", err.c_str());
+        e_.series_declined_ = true;
+        return false;
+    }
+    e_.series_note("before");
+    e_.series_restore_bytes_ = std::max(e_.series_restore_bytes_, e_.xcache.mapped_bytes());
+    e_.series_borrowed_ = true;
+    constexpr uint64_t graph = basalt::core::Verifier::kBatchGraphBytes;
+    const uint64_t bytes = e_.ver.series_growth() + graph;
+    if (e_.graph_room(bytes, err, "series verifier") &&
+        e_.ver.back_series(((uint64_t) e_.o.vram_reserve_mib << 20) + graph, err)) {
+        e_.series_note("wide");
+        return true;
+    }
+    basalt::log::warn("basalt serve", "using ordinary verifier: %s", err.c_str());
+    e_.kv_short = false;
+    e_.return_series();
+    e_.series_declined_ = true;
+    return false;
+}
+
+void Engine::return_series() {
+    series_declined_ = false;
+    if (!series_borrowed_) {
+        series_note("idle");
+        return;
+    }
+    const auto start = Clock::now();
+    ba_join();
+    std::string err;
+    if (!kv_drain(err) || !ver.release_series(err)) {
+        series_declined_ = true;
+        basalt::log::warn("basalt serve", "series release failed: %s", err.c_str());
+        return;
+    }
+    series_borrowed_ = false;
+    regrow_due_ = true;
+    room_take();
+    if (!basalt::core::diagnostics().draft_log.empty())
+        basalt::log::info("basalt serve", "series release and refill in %.2f ms",
+                          std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+    series_note("returned");
+}
+
+// Probe both copies of the residency table at request boundaries for the recovery experiment.
+void Engine::series_note(const char* phase) {
+    if (basalt::core::diagnostics().draft_log.empty()) return;
+    ba_join();
+    std::vector<int32_t> gpu(host_res.size());
+    const size_t bytes = gpu.size() * sizeof(int32_t);
+    const bool same = d_res && cudaMemcpy(gpu.data(), d_res, bytes, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                      gpu == host_res;
+    size_t free_b = 0, total = 0;
+    basalt::core::gpu_mem_info(&free_b, &total);
+    const auto hash = basalt::core::fnv1a64((const uint8_t*) host_res.data(), bytes);
+    const auto resident = std::count_if(host_res.begin(), host_res.end(), [](int32_t slot) { return slot >= 0; });
+    basalt::log::info("basalt serve", "series %s: verifier=%llu MiB slots=%lld resident=%lld evicted=%zu map=%016llx gpu_match=%d free=%zu MiB",
+                      phase, (unsigned long long) (ver.series_backed() >> 20), (long long) xcache.slots(),
+                      (long long) resident, vram_evicted.size(), (unsigned long long) hash, (int) same, free_b >> 20);
+}
 
 basalt::core::Verifier & Engine::stage_ver(int st) {
     return st == 0 ? ver : split_same ? ver_same : stages[(size_t) st - 1]->ver;
@@ -208,7 +279,7 @@ int Engine::init_verify() {
     const int single = o.batch > 1 && !wide_lookup() ? segment : std::min(o.spec, basalt::kernels::kVerifySegMaxT);
     // A partial automatic cache can provision a larger arena than its ordinary DFlash windows.
     if (df_on && o.batch <= 1 && o.window_rows > single && single == basalt::kernels::kGlueMaxT)
-        ver.enable_series();
+        ver.enable_series(o.elastic_series);
     // Borrow rows already provisioned for batch decode. Keep the MTP buffers and ordinary windows at --spec.
     using basalt::program::GpuMode;
     if (o.serve && o.batch > 1 && mtp_on && !dm_on && !df_on && o.suffix_draft > 0 &&

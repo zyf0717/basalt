@@ -6,6 +6,7 @@
 namespace basalt::models::qwen4exp::serve {
 
 void Session::between_requests() {
+    if (e_.o.elastic_series) e_.return_series();
     if (!profile_save_due(!e_.heat.empty(), e_.o.expert_profile_save_min, e_.profile_saved_at, Clock::now())) return;
     e_.ba_join();   // the last adaptive round may still be updating the placement and routing counts
     e_.save_profile("periodic");

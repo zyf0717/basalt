@@ -186,7 +186,7 @@ bool Verifier::capture_commit_bucket(int b, std::string& err) {
 // (the kept rows are not known before the window runs; capture the lower buckets too, else a rejected draft launches
 // a null or stale graph).
 bool Verifier::capture_commit(int T, std::string& err) {
-    for (int b = 0, last = commit_bucket(T); b <= last; ++b)
+    for (int b = commit_bucket(1), last = commit_bucket(T); b <= last; ++b)
         if (!capture_commit_bucket(b, err)) return false;
     return true;
 }

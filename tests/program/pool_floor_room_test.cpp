@@ -134,6 +134,10 @@ int main() {
                   "the count starts, the next is refused");
         }
     // the pool's headroom for the batch windows' graphs: only beside slots that run batch kernels
+    check(cache_regrow_room(150, 112, 0) == 38, "ordinary regrow leaves graph headroom");
+    check(cache_regrow_room(150, 112, 100) == 100, "only the borrowed tail can reclaim graph headroom");
+    check(cache_regrow_room(60, 112, 100) == 60 && cache_regrow_room(-1, 112, 100) <= 0,
+          "live KV and the reserve limit recovery");
     check(pool_graph_headroom(true, true) == kGraphHeadroom && pool_graph_headroom(false, true) == 0 && pool_graph_headroom(true, false) == 0,
           "the graph headroom stands beside batch slots alone");
     if (fails == 0) std::printf("pool_floor_room_test: ok\n");

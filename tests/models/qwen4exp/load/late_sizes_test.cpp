@@ -198,6 +198,10 @@ int main() {
         solo.plan_lookup(true, base - 1);
         check(generate::window_bytes(solo, 32) == wide + 2 * models::qwen4exp::serve::kBatchGraphBytes,
               "a partial cache reserves one series graph per solo set");
+        solo.plan_lookup(true, base - 1, true);
+        const auto startup = generate::late_bytes(solo, 32, 0, false).windows;
+        check(solo.startup_rows(32) == 8 && startup >= base && startup < wide,
+              "an elastic series checks the full cost but starts with only one tile");
         solo.plan_lookup(true, base);
         check(generate::window_bytes(solo, 8) == base, "the first tile is in the solo graph allowance");
         check(generate::window_bytes(solo, 32) == wide + 2 * 24 * models::qwen4exp::serve::kBatchGraphBytes,

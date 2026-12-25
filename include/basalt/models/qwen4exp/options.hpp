@@ -20,6 +20,7 @@ struct Options : CommonOptions {
     }
     /// The verifier rows decided by cache_size, or 0 before sizing.
     int window_rows = 0;
+    bool elastic_series = false;   ///< borrow device pages for a complete series until this request ends
     /// The VRAM the start's batch-window graphs may take (Engine::warm_batch_graphs), decided with window_rows from what
     /// is left once every expert and the slots' context are placed; 0: none captured at the start.
     int64_t window_graph_bytes = 0;

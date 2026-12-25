@@ -413,6 +413,7 @@ void Engine::room_take() {
             basalt::log::warn("basalt serve", "%s", e.c_str());
         }
     }
+    if (series_restore_bytes_ && all && !series_borrowed_ && xcache.mapped_bytes() >= series_restore_bytes_) series_restore_bytes_ = 0;
     regrow_due_ = !stages.empty() && !all;   // a split side that failed stays due, so the next room_take retries it
     // A single card retries while its slots still need their experts, including failed refills after a successful map.
     const bool was_short = regrow_short_;
