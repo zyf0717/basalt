@@ -8,6 +8,7 @@
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/ram_load.hpp"
 #include "basalt/core/vmm.hpp"
+#include "basalt/models/qwen4exp/decode/dmtp.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "models/qwen4exp/decode/layer_internal.hpp"
 #include "basalt/models/qwen4exp/decode/gdn_head_split.hpp"
@@ -39,6 +40,8 @@
 #include "models/qwen4exp/serve/pool_floor_room.hpp"
 #include "models/qwen4exp/serve/runtime_figures.hpp"
 #include "models/qwen4exp/meta.hpp"
+
+#include <optional>
 
 namespace basalt::models::qwen4exp {
 namespace {
@@ -390,14 +393,15 @@ struct PlanPack {
     core::NativeHead::Form head_form;
     bool dflash2 = false;   // the block drafter runs (run_engine; the default --spec is 8)
     core::Dflash2Config dc;
+    std::optional<core::DmtpConfig> dmtp;
     uint64_t dflash2_book = 0, dflash2_all = 0;
-    core::ModelGeometry draft;   // the MTP drafter's, where the block drafter does not run
+    core::ModelGeometry draft;   // the MTP drafter's, also used for DMTP
     bool has_mtp = false;
     uint64_t mtp_layer = 0;
     uint64_t draft_bind = 0;
 };
 
-void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPack& k) {
+void read_pack(const model::MemoryAsk& ask, Options o, bool split, PlanPack& k) {
     const std::string& path = ask.req.paths.front();
     std::string err;
     const auto refuse = [&k](const std::string& why) { k.reason = "qwen4exp: " + why; };
@@ -491,21 +495,30 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
     if (!core::NativeHead::plan_form({path}, k.mf, k.head_form, err)) return refuse(err);
     const uint64_t head = k.head_form.bytes();
     const int sessions = std::max(o.batch, 1);
-    k.dflash2 = !k.srcs.dflash2.empty() && (o.drafter.empty() || o.drafter == "dflash2") && (!o.spec_given || o.spec >= 2);
+    if (const std::string why = cli::resolve_drafter(o, k.srcs); !why.empty()) return refuse(why);
+    if (o.plan_spec < 2) return;
+    o.spec = o.plan_spec;   // the width after the lookup bonus, before automatic cache sizing
+    k.dflash2 = !o.dflash2.empty();
     if (k.dflash2) {
         if (!core::Dflash2Config::from_meta(meta, g, k.srcs.dflash2.bytes, k.dc, err)) return refuse(err);
         const core::Json* d2 = meta.get("dflash2");
         k.dflash2_book = tensor_bytes(d2 ? d2->get("tensors") : nullptr, "candidate_selector.predecessor_codebook");
         k.dflash2_all = core::Dflash2Drafter::plan_bytes(k.dc, g, sessions, window_rows(o), k.srcs.dflash2.bytes, head);
+        if (o.serve)
+            k.draft_bind = core::Dflash2Drafter::bind_bytes(k.dc, k.srcs.mtp_draft_vocab, g.n_embd, sessions, k.head_form, k.n_vocab);
     }
-    k.has_mtp = !k.srcs.mtp_dense.empty() && !k.srcs.mtp_dense_index.empty() && !k.srcs.mtp_experts.empty() && !k.dflash2;
-    if (k.has_mtp) k.draft = core::MtpDrafter::draft_geometry(core::MtpFiles::from(k.srcs), g);
-    const bool mtp_on = k.has_mtp && o.plan_spec >= 2;
-    if (mtp_on && !split && !core::MtpDrafter::plan_bytes(core::MtpFiles::from(k.srcs), k.draft, k.mtp_layer, err)) return refuse(err);
-    if (o.serve && k.dflash2)
-        k.draft_bind = core::Dflash2Drafter::bind_bytes(k.dc, k.srcs.mtp_draft_vocab, g.n_embd, sessions, k.head_form, k.n_vocab);
-    else if (mtp_on)
-        k.draft_bind = core::MtpDrafter::bind_bytes(core::MtpFiles::from(k.srcs), g.n_embd, o.plan_spec, k.head_form, k.n_vocab);
+    k.has_mtp = !o.mtp.empty();
+    if (k.has_mtp) {
+        const auto files = core::MtpFiles::from(k.srcs);
+        k.draft = core::MtpDrafter::draft_geometry(files, g);
+        if (!split && !core::MtpDrafter::plan_bytes(files, k.draft, k.mtp_layer, err)) return refuse(err);
+        k.draft_bind = core::MtpDrafter::bind_bytes(files, g.n_embd, o.spec, k.head_form, k.n_vocab);
+    }
+    if (!o.dmtp.empty()) {
+        if (!core::DmtpConfig::from_meta(meta, g, k.srcs.dmtp.bytes, k.dmtp.emplace(), err)) return refuse(err);
+        if (o.serve)
+            k.draft_bind += core::DmtpDrafter::bind_bytes(*k.dmtp, k.srcs.mtp_draft_vocab, g.n_embd, k.head_form, k.n_vocab);
+    }
 }
 
 }  // namespace
@@ -622,18 +635,24 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const core::NativeHead::Form& head_form = k.head_form;
     c.weights += core::cuda_malloc_bytes(head_form.bytes());
     // the block drafter when speculation is on
-    const bool dflash2 = k.dflash2;
-    if (dflash2) {
+    if (k.dflash2) {
         c.weights += core::cuda_malloc_bytes(srcs.dflash2.bytes - 2 * k.dflash2_book);
         c.workspace += k.dflash2_all - srcs.dflash2.bytes;
         p.host.pinned += 2 * k.dflash2_book;
     }
+    if (k.dmtp) {
+        // The rings depend on the context being probed. The head binding is counted in draft_bind.
+        uint64_t weights = 0;
+        const uint64_t total = core::DmtpDrafter::plan_bytes(*k.dmtp, g, sessions, srcs.dmtp.bytes, 0,
+            std::min(want, core::DmtpDrafter::kMaxCells), core::dmtp_weights_of(o.dmtp_weights), &weights);
+        c.weights += weights;
+        c.workspace += total - weights;
+    }
     c.workspace += core::cuda_malloc_bytes((uint64_t) n_vocab * 4);   // the logits
-    // the MTP drafter where the block drafter does not run (run_engine): its K/V on CUDA0 counts toward the KV floor
+    // the MTP drafter (also the first token for DMTP): its K/V on CUDA0 counts toward the KV floor
     const core::ModelGeometry* draft_ptr = k.has_mtp ? &k.draft : nullptr;
-    const bool mtp_on = draft_ptr != nullptr && spec >= 2;
     const int64_t kv_floor_elastic = elastic_base(o, want);
-    if (mtp_on && !split) {   // the draft layer, loaded before the cache (sessions): its weights, then its K/V and buffers
+    if (k.has_mtp && !split) {   // the draft layer, loaded before the cache (sessions): its weights, then its K/V and buffers
         c.weights += k.mtp_layer;
         c.workspace += core::MtpDrafter::working_bytes(k.draft, g.n_expert_used, want, spec, o.mtp_window, std::max(o.batch, 0));
         // a draft K/V store per batch slot and the main sequence's, mapped whole at load unless the KV floor backs them
@@ -647,7 +666,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     // Streamed target K/V and the MTP ring's backing are page-locked in RAM. What one card's start has
     // registered by the time it sizes its cache (the n-gram table read from RAM, the embedding, the block drafter's
     // codebooks, those K/V copies) costs that card the mapping's page tables out of the free memory the cache is sized from.
-    if (mtp_on) p.host.pinned += core::MtpDrafter::host_bytes(k.draft, want, spec, o.mtp_window, std::max(o.batch, 0));
+    if (k.has_mtp) p.host.pinned += core::MtpDrafter::host_bytes(k.draft, want, spec, o.mtp_window, std::max(o.batch, 0));
     if (!split) {
         p.host.pinned += (uint64_t) (o.serve ? sessions : 1) * core::session_host_bytes(g, want);
         // The kv-disk tier's shared backing store is one allocation per start when streaming is active
@@ -687,7 +706,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     la.serve = o.serve;
     la.one_card = !split;
     la.slot0_is_solo = o.batch > 0 && !split;
-    la.mtp = mtp_on;
+    la.mtp = k.has_mtp;
     la.prompt_reads = r.prefill_chunk > 0;
     la.window_slots = slot_windows ? sessions : 0;
     la.checkpoint_layers = o.serve && o.prompt_cache > 0 ? g.n_layers : 0;
