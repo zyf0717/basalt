@@ -1,0 +1,54 @@
+diff --git a/src/core/vmm.cpp b/src/core/vmm.cpp
+index 9786143ec..dea11278e 100644
+--- a/src/core/vmm.cpp
++++ b/src/core/vmm.cpp
+@@ -11,2 +11,6 @@
+ namespace basalt::core::vmm {
++// Test build only. Armed on this thread exclusively during the first wide verifier grow.
++thread_local int fail_at = 0;
++thread_local int creates = 0;
++thread_local uint64_t undone = 0;
+ namespace {
+@@ -304,3 +308,5 @@ unsigned long long create(uint64_t bytes, bool* out_of_memory) {
+     CUmemGenericAllocationHandle h = 0;
+-    const CUresult r = v.create(&h, (size_t) bytes, &prop, 0);
++    const bool inject = fail_at && ++creates == fail_at;
++    if (inject) basalt::log::info("series test", "inject create %d", creates);
++    const CUresult r = inject ? CUDA_ERROR_OUT_OF_MEMORY : v.create(&h, (size_t) bytes, &prop, 0);
+     if (out_of_memory) *out_of_memory = r == CUDA_ERROR_OUT_OF_MEMORY;
+@@ -331,3 +337,6 @@ bool set_access(uint8_t* va, uint64_t bytes, bool read_only, bool* out_of_memory
+     access.flags = read_only ? CU_MEM_ACCESS_FLAGS_PROT_READ : CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+-    const CUresult r = v.set_access(reinterpret_cast<CUdeviceptr>(va), (size_t) bytes, &access, 1);
++    const bool inject = fail_at == 99;
++    if (inject) basalt::log::info("series test", "inject access after %d creates", creates);
++    const CUresult r = inject ? CUDA_ERROR_OUT_OF_MEMORY :
++        v.set_access(reinterpret_cast<CUdeviceptr>(va), (size_t) bytes, &access, 1);
+     if (r == CUDA_SUCCESS) return true;
+@@ -344,2 +353,3 @@ bool unmap_only(uint8_t* va, uint64_t bytes) {
+     const CUresult r = v.unmap(reinterpret_cast<CUdeviceptr>(va), (size_t) bytes);
++    if (fail_at && r == CUDA_SUCCESS) undone += bytes;
+     if (r == CUDA_SUCCESS) return true;
+diff --git a/src/models/qwen4exp/decode/verify/lifecycle.cpp b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+index 4f86ec5f1..7b36f9a71 100644
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -39,2 +39,7 @@
+
++namespace basalt::core::vmm {
++extern thread_local int fail_at;
++extern thread_local int creates;
++extern thread_local uint64_t undone;
++}
+ namespace basalt::core {
+@@ -337,3 +342,10 @@ uint64_t Verifier::arena_bytes(const ModelGeometry& g, const NativeHead::Form* h
+ bool Verifier::back_series(uint64_t reserve, std::string& err) {
+-    return series_arena_.ensure(series_bytes_, reserve, err, cs_);
++    static thread_local bool attempted = false;
++    if (attempted) return series_arena_.ensure(series_bytes_, reserve, err, cs_);
++    attempted = true;
++    vmm::fail_at = (int) exp_flag("series_oom");
++    const bool ok = series_arena_.ensure(series_bytes_, reserve, err, cs_);
++    vmm::fail_at = 0;
++    basalt::log::info("series test", "creates=%d undone=%llu bytes", vmm::creates, (unsigned long long) vmm::undone);
++    return ok;
+ }
