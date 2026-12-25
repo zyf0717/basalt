@@ -37,21 +37,20 @@ bool Session::prepare_series() {
     }
     basalt::log::warn("basalt serve", "using ordinary verifier: %s", err.c_str());
     e_.kv_short = false;
-    e_.return_series();
-    e_.series_declined_ = true;
+    e_.return_series(true);
     return false;
 }
 
-void Engine::return_series() {
-    series_declined_ = false;
-    if (!series_borrowed_) {
+void Engine::return_series(bool declined) {
+    series_declined_ = declined;
+    if (!series_borrowed_ && !series_restore_bytes_) {
         series_note("idle");
         return;
     }
     const auto start = Clock::now();
     ba_join();
     std::string err;
-    if (!kv_drain(err) || !ver.release_series(err)) {
+    if (!kv_drain(err) || (series_borrowed_ && !ver.release_series(err))) {
         series_declined_ = true;
         basalt::log::warn("basalt serve", "series release failed: %s", err.c_str());
         return;
@@ -62,7 +61,7 @@ void Engine::return_series() {
     if (!basalt::core::diagnostics().draft_log.empty())
         basalt::log::info("basalt serve", "series release and refill in %.2f ms",
                           std::chrono::duration<double, std::milli>(Clock::now() - start).count());
-    series_note("returned");
+    series_note(declined ? "rollback" : "returned");
 }
 
 // Probe both copies of the residency table at request boundaries for the recovery experiment.
