@@ -845,8 +845,12 @@ bool Engine::graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, c
         return false;
     }
     const bool planned = repro_budget(sd.idx).has_value();   // the side's card has a reproducible plan
-    int64_t budget_room = kv_vram_room(sd.idx, (int64_t) free_b, reserve);
-    int64_t room = planned ? budget_room : std::max<int64_t>(0, budget_room);
+    const auto available = [&] {
+        const int64_t budget = kv_vram_room(sd.idx, (int64_t) free_b, reserve);
+        // A wide verifier backs its pages only above the reserve. Include any existing deficit in the cache cut.
+        return planned || series_borrowed_ ? budget : std::max<int64_t>(0, budget);
+    };
+    int64_t room = available();
     const int64_t add = (int64_t) bytes;
     if (add <= room || !xc.segmented()) return true;
     // a slot's own allocation waits beside slots that keep every expert resident, as its KV grow does (kv_fit)
@@ -866,8 +870,7 @@ bool Engine::graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, c
             e = std::string(what) + ": the free VRAM recheck failed (" + cudaGetErrorString(me) + ")";
             return false;
         }
-        budget_room = kv_vram_room(sd.idx, (int64_t) free_b, reserve);
-        room = planned ? budget_room : std::max<int64_t>(0, budget_room);
+        room = available();
         if (add <= room) return true;
     }
     const auto t0 = Clock::now();
