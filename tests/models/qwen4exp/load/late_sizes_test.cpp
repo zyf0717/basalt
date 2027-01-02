@@ -218,8 +218,16 @@ int main() {
             check(generate::dflash_series(o, g, 8), "automatic single-slot DFlash can take a full series");
             o.spec_given = true;
             check(!generate::dflash_series(o, g, 8), "explicit width is respected");
-            o.spec_given = false;
+            o.spec = 8;
+            check(!generate::elastic_series(o, g, 8), "ordinary explicit width keeps its arena");
+            o.spec = 32;
+            check(generate::elastic_series(o, g, 8) && !generate::elastic_series(o, g, 4), "explicit series with eight-row blocks");
+            o.mtp_max_t = 30;
+            check(!generate::elastic_series(o, g, 8), "lookup bonus alone never enables elastic series");
+            o.mtp_max_t = 0;
             o.expert_cache = 6000;
+            check(!generate::elastic_series(o, g, 8), "fixed cache never lends to series");
+            o.spec_given = false;
             check(!generate::dflash_series(o, g, 8), "fixed cache keeps its original arena");
             o.expert_cache = -1;
             solo.window_slots = 1;

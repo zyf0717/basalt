@@ -476,7 +476,8 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
         const core::Json* d2 = meta.get("dflash2");
         k.dflash2_book = tensor_bytes(d2 ? d2->get("tensors") : nullptr, "candidate_selector.predecessor_codebook");
         if (o.gpus.mode != program::GpuMode::Tensor) {
-            const int taps = generate::dflash_series(o, g, o.plan_spec) ? generate::kDflashSeriesRows : window_rows(o);
+            const int taps = generate::elastic_series(o, g, k.dc.block) ? k.dc.block :
+                             generate::dflash_series(o, g, o.plan_spec) ? generate::kDflashSeriesRows : window_rows(o);
             k.dflash2_all = core::Dflash2Drafter::plan_bytes(k.dc, g, sessions, taps, k.srcs.dflash2.bytes, head);
         }
     }
@@ -621,7 +622,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         tensor_cards(ask, r, k, p);
         return;
     }
-    const int spec = o.plan_spec;
+    const int spec = k.dflash2 && generate::elastic_series(o, g, k.dc.block) ? k.dc.block : o.plan_spec;
     r.spec = spec;
     std::vector<int64_t> profile_blobs = k.profile_blobs;
     if (profile_blobs.empty()) {

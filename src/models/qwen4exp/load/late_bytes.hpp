@@ -19,6 +19,7 @@ inline bool solo_verify(const Options& o) {
 
 /// Extra capacity for complete greedy series only. Ordinary windows stay at the block width.
 inline constexpr int kDflashSeriesRows = 12;
+bool elastic_series(const Options& o, const core::ModelGeometry& g, int block);
 bool dflash_series(const Options& o, const core::ModelGeometry& g, int spec);
 
 /// The start's facts after its sessions, before its cache.

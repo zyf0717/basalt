@@ -274,6 +274,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
                 kv_stream_reset(ss.qsa_states[ss.qsa_ord0 + j].map, cs_);
         }
     }
+    if (elastic_series_ && !series_layout(T == series_rows_, err)) return false;
     // Make room before refresh_ar selects the variant. The loan can move experts out of VRAM.
     if (T == series_rows_ && !exec_[T] && !exec_nr_[T] && graph_room && !graph_room(kBatchGraphBytes, err)) return false;
     if (!refresh_ar(err) || !capture(T, err) || !capture_commit(T, err)) return false;

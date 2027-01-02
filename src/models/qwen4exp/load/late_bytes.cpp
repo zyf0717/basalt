@@ -18,6 +18,13 @@ namespace {
 constexpr int64_t kGraphBytesPerCount = 22ll << 20;
 }  // namespace
 
+bool elastic_series(const Options& o, const core::ModelGeometry& g, int block) {
+    // Lookup can promote a smaller request to 32. In that case mtp_max_t retains the requested width.
+    return o.spec_given && o.spec == kernels::kVerifySegMaxT && (!o.mtp_max_t || o.mtp_max_t == o.spec) &&
+           o.expert_cache <= 0 && solo_verify(o) && !o.vram_elastic && o.suffix_draft > 0 && !o.reproducible && !g.dense_stq &&
+           block == kernels::kGlueMaxT && core::Verifier::device_window(g, g.n_expert_used, o.spec);
+}
+
 bool dflash_series(const Options& o, const core::ModelGeometry& g, int spec) {
     return solo_verify(o) && o.expert_cache <= 0 && !o.spec_given && spec == kernels::kGlueMaxT &&
            o.suffix_draft > 0 && !o.reproducible && core::Verifier::device_window(g, g.n_expert_used, kDflashSeriesRows);
