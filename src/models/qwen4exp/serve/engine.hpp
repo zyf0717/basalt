@@ -635,7 +635,7 @@ private:
     /// the INFO facts carry for the server's KV line.
     void state_kv_ceiling();
     bool cache_regrow(std::string& e);
-    int64_t series_restore_ = 0;   ///< Previously mapped expert bytes, retained across deferred refills.
+    int64_t series_restore_ = 0;   ///< Pre-series high water in bytes. Later KV resizes can reclaim the tail again.
     bool series_borrowed_ = false;
     bool series_declined_ = false;
     void return_series(bool declined = false);

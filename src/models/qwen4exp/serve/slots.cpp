@@ -439,9 +439,6 @@ void Engine::room_take() {
             basalt::log::warn("basalt serve", "%s", e.c_str());
         }
     }
-    // Keep the target through a rollback: later KV growth in this request can take the tail again.
-    if (series_restore_ && all && !series_borrowed_ && !series_declined_ && xcache.mapped_bytes() >= series_restore_)
-        series_restore_ = 0;
     regrow_due_ = !stages.empty() && !all;   // a split side that failed stays due, so the next room_take retries it
     // A single card retries while its slots still need their backing or experts, including failed refills after a map.
     const bool was_short = regrow_short_;

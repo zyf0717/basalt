@@ -42,11 +42,11 @@ bool Session::prepare_series(bool plain) {
 
 void Engine::return_series(bool declined) {
     series_declined_ = declined;
-    if (!series_borrowed_ && !series_restore_) return;
+    if (!series_borrowed_) return;
     const auto start = Clock::now();
     std::string why;
     ba_join();
-    if (!kv_drain(why) || (series_borrowed_ && !ver.release_series(why))) {
+    if (!kv_drain(why) || !ver.release_series(why)) {
         series_declined_ = true;
         basalt::log::warn("basalt serve", "series release: %s", why.c_str());
         return;
